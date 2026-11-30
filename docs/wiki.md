@@ -2869,6 +2869,8 @@ saved RUZ dates with `include_dates=true`. A bounded scheduler task checks
 published group/semester bindings in the background. A source timeout preserves
 the last successful dates and their check time. The dialog distinguishes partial
 coverage, stale dates, and a fully checked semester with no date for a form.
+Regular exams match the RUZ labels `Экзамены` and `Экзамен`. The Session matcher
+excludes consultations and repeat assessments from regular exam dates.
 RUZ's `Семинар+зачет` can supply a date for a unique planned credit. The plan
 provides the distinction between a pass and a graded pass.
 

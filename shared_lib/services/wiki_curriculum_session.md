@@ -50,3 +50,8 @@ term, document or competing confirmation needs another review. The public
 matcher still uses automatic exact matches when there is one eligible row.
 A manual selection affects presentation of the observed date for that group
 and term. It does not update the plan, calendar feed or the RUZ timetable.
+
+RUZ sends regular exams as `Экзамены` and can also send `Экзамен`. Both are
+recognized before snapshot storage and while matching reviewed rows. A snapshot
+written before a new label was recognized needs a successful RUZ refresh
+because the omitted rows are absent from the stored payload.

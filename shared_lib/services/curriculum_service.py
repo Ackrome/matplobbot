@@ -34,6 +34,7 @@ MAX_PDF_BYTES = MAX_DOCUMENT_BYTES
 ASSESSMENT_KINDS = {"exam", "pass", "graded_pass", "coursework", "course_project"}
 _SCHEDULE_ASSESSMENT_KINDS = {
     "экзамен": "exam",
+    "экзамены": "exam",
     "зачет": "credit",
     "семинар+зачет": "credit",
     "зачет с оценкой": "graded_pass",

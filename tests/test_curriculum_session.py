@@ -130,6 +130,51 @@ class TestCurriculumSessionDates(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.ruz.get_schedule.await_count, calls)
 
+    async def test_ruz_plural_exams_survive_snapshot_and_match_the_reviewed_plan(self):
+        group = "162426"
+        term = {**TERM, "semester": 7}
+        self.add_group(group, term=term)
+        exams = (
+            ("Технологии работы с открытыми данными", "2027-01-12", "10:00", 2522955),
+            ("Семантические технологии", "2027-01-15", "09:00", 2522190),
+            ("Прикладные задачи машинного обучения", "2027-01-19", "10:00", 2522199),
+            ("Электронные деньги", "2027-01-25", "10:00", 2522179),
+        )
+        plan = [
+            {**PLAN_ROW, "discipline_name": name, "discipline_code": str(oid)}
+            for name, _, _, oid in exams
+        ]
+        rows = [
+            {
+                **RUZ_ROW,
+                "discipline": name,
+                "kindOfWork": "Экзамены",
+                "date": day,
+                "beginLesson": start,
+                "lessonOid": oid,
+            }
+            for name, day, start, oid in exams
+        ]
+        self.ruz.get_schedule.return_value = [
+            {**rows[0], "kindOfWork": "Консультации перед экзаменом", "date": "2027-01-11"},
+            *rows,
+            {**rows[-1], "kindOfWork": "Повторная промежуточная аттестация (экзамен)"},
+        ]
+        self.assertEqual(
+            await dates.refresh_session_dates(object(), now=NOW), {"refreshed": 1, "failed": 0}
+        )
+        key = dates._term_key(group, term)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(CurriculumSessionSnapshot, key).lessons, rows)
+        result = await dates.cached_session_dates(group, term, plan, now=NOW)
+        self.assertEqual(
+            [
+                (event["discipline_name"], event["date"], event["start"], event["lesson_id"])
+                for event in result["events"]
+            ],
+            [(name, day, start, str(oid)) for name, day, start, oid in exams],
+        )
+
     async def test_invalid_source_payload_cannot_clear_verified_dates(self):
         self.add_group()
         self.ruz.get_schedule.return_value = [RUZ_ROW]
