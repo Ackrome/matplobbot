@@ -12,6 +12,7 @@
     const text = (value, max) => typeof value === "string" && value.length <= max ? value : "";
     const inTerm = (value, term) => isoDay(value) && value >= term.start_date && value <= term.end_date;
     const identity = row => JSON.stringify([row.source_document_id, row.discipline_code, row.discipline_name, row.kind]);
+    const modules = value => Array.isArray(value) ? value.slice(0, 100).map(name => text(name, 500)).filter(Boolean) : null;
 
     function project(plan, dated, savedAt) {
         if (plan?.status !== "confirmed" || !Array.isArray(plan.assessments) || plan.assessments.length > 500) return null;
@@ -31,6 +32,7 @@
             assessments.push({
                 semester, discipline_code: row.discipline_code, discipline_name: row.discipline_name, kind: row.kind,
                 page: row.page, source_document_id: row.source_document_id, source_title: text(row.source_title, 500),
+                modules: modules(row.modules) || [],
                 snapshot_url: /^\/api\/schedule\/curriculum\/documents\/[1-9]\d*\/[a-f0-9]{64}\.pdf$/.test(snapshot) ? snapshot : "",
             });
         }
@@ -57,7 +59,10 @@
         }
         return {
             version: 1, saved_at: savedAt, dates,
-            plan: { status: "confirmed", group_id: groupId, group_name: groupName, term, terms: [term], assessments, stale: Boolean(plan.stale) },
+            plan: {
+                status: "confirmed", group_id: groupId, group_name: groupName, term, terms: [term],
+                assessments, stale: Boolean(plan.stale), selected_modules: modules(plan.selected_modules),
+            },
         };
     }
 

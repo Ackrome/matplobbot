@@ -166,6 +166,7 @@ async def get_group_session(
     result = await service.lookup_curriculum_session(
         group_id.strip(), reference_date or datetime.now(ZoneInfo("Europe/Moscow")).date(), semester
     )
+    await service.add_session_modules(result)
     result["dates_status"] = "unchecked"
     result["dates_coverage"] = []
     result["dates_checked_at"] = None

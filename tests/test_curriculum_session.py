@@ -7,11 +7,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import create_engine, inspect
-from sqlalchemy.orm import Session
-
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import Session
+
 from shared_lib.models import CurriculumDocument, CurriculumGroup, CurriculumSessionSnapshot
 from shared_lib.services import curriculum_session as dates
 from shared_lib.services.curriculum_service import (
@@ -89,6 +89,24 @@ class TestCurriculumSessionDates(unittest.IsolatedAsyncioTestCase):
             )
             db.commit()
 
+    def add_legacy_snapshot(self, group_id, term, checked, lessons, resolutions=None):
+        self.add_group(group_id, term=term)
+        _, semester, start, end = dates._term_key(group_id, term)
+        with Session(self.engine) as db:
+            db.add(
+                CurriculumSessionSnapshot(
+                    group_id=group_id,
+                    semester=semester,
+                    start_date=start,
+                    end_date=end,
+                    attempted_at=checked,
+                    checked_at=checked,
+                    lessons=lessons,
+                    date_resolutions=resolutions or {},
+                )
+            )
+            db.commit()
+
     async def test_scheduler_preserves_last_success_on_failure_and_excludes_other_terms(self):
         self.add_group()
         self.add_group("164378", term=SPRING)
@@ -129,6 +147,16 @@ class TestCurriculumSessionDates(unittest.IsolatedAsyncioTestCase):
             ("unavailable", [], []),
         )
         self.assertEqual(self.ruz.get_schedule.await_count, calls)
+
+    async def test_recent_legacy_snapshot_for_an_ended_term_stays_readable(self):
+        term = {**TERM, "end_date": "2026-11-20"}
+        checked = NOW - timedelta(minutes=5)
+        self.add_legacy_snapshot(GROUP, term, checked, [{**RUZ_ROW, "date": "2026-11-17"}])
+        self.assertFalse(await dates._due_terms(NOW))
+        old = await dates.cached_session_dates(GROUP, term, [PLAN_ROW], now=NOW)
+        self.assertEqual(old["dates_status"], "stale")
+        self.assertEqual([event["lesson_id"] for event in old["events"]], ["456"])
+        self.ruz.get_schedule.assert_not_awaited()
 
     async def test_ruz_plural_exams_survive_snapshot_and_match_the_reviewed_plan(self):
         group = "162426"
@@ -197,6 +225,58 @@ class TestCurriculumSessionDates(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     coverage["groups"][0]["terms"][0]["last_error"], "invalid_response"
                 )
+
+    async def test_classifier_upgrade_rechecks_recent_snapshots_in_bounded_batches(self):
+        stored_review = {"old-event": {"review_key": "existing", "candidate_key": "choice"}}
+        previous = NOW - timedelta(minutes=5)
+        for group in range(164377, 164386):
+            self.add_legacy_snapshot(str(group), TERM, previous, [RUZ_ROW], stored_review)
+        upcoming_exam = {
+            **RUZ_ROW,
+            "kindOfWork": "Экзамены",
+            "date": "2027-01-15",
+            "lessonOid": 789,
+        }
+        self.ruz.get_schedule.side_effect = [
+            RuzAPIError("RUZ temporarily unavailable"),
+            *([[upcoming_exam]] * 7),
+        ]
+        self.assertEqual(
+            await dates.refresh_session_dates(object(), now=NOW), {"refreshed": 7, "failed": 1}
+        )
+        self.ruz.get_schedule.side_effect = None
+        self.ruz.get_schedule.return_value = [upcoming_exam]
+        later = NOW + timedelta(minutes=15)
+        self.assertEqual(
+            await dates.refresh_session_dates(object(), now=later), {"refreshed": 1, "failed": 0}
+        )
+        self.ruz.get_schedule.assert_awaited_with(
+            "group", "164385", TERM["start_date"], TERM["end_date"]
+        )
+        self.assertFalse(await dates._due_terms(later))
+        with Session(self.engine) as db:
+            snapshot = db.get(CurriculumSessionSnapshot, dates._term_key(GROUP, TERM))
+            self.assertEqual(snapshot.classifier_version, 0)
+            self.assertEqual(snapshot.date_resolutions, stored_review)
+        stale = await dates.cached_session_dates(GROUP, TERM, [PLAN_ROW], now=later)
+        self.assertEqual(stale["dates_status"], "stale")
+        self.assertEqual(stale["dates_checked_at"], previous.isoformat())
+        self.assertEqual([event["lesson_id"] for event in stale["events"]], ["456"])
+        coverage = await dates.admin_session_coverage(now=later)
+        self.assertEqual(coverage["groups"][0]["terms"][0]["dates_status"], "stale")
+        retry = NOW + dates.RETRY_AFTER
+        self.assertEqual(
+            await dates.refresh_session_dates(object(), now=retry), {"refreshed": 1, "failed": 0}
+        )
+        self.assertFalse(await dates._due_terms(retry))
+        refreshed = await dates.cached_session_dates(GROUP, TERM, [PLAN_ROW], now=retry)
+        self.assertEqual(refreshed["dates_status"], "checked")
+        self.assertEqual([event["lesson_id"] for event in refreshed["events"]], ["789"])
+        with Session(self.engine) as db:
+            snapshot = db.get(CurriculumSessionSnapshot, dates._term_key(GROUP, TERM))
+            self.assertEqual(snapshot.classifier_version, dates.CLASSIFIER_VERSION)
+            self.assertEqual(snapshot.date_resolutions, stored_review)
+        self.canonical.assert_not_awaited()
 
     async def test_admin_coverage_distinguishes_failed_verification_from_old_evidence(self):
         self.add_group()
@@ -417,6 +497,12 @@ class TestCurriculumSessionDates(unittest.IsolatedAsyncioTestCase):
                 / "alembic/versions/ea1400010006_curriculum_session_reviews.py"
             )
         )
+        versioning = runpy.run_path(
+            str(
+                Path(__file__).parents[1]
+                / "alembic/versions/ea1400010007_session_classifier_version.py"
+            )
+        )
         CurriculumSessionSnapshot.__table__.drop(self.engine)
         with (
             self.engine.begin() as connection,
@@ -434,6 +520,26 @@ class TestCurriculumSessionDates(unittest.IsolatedAsyncioTestCase):
             reviews["upgrade"]()
             self.assertIn(
                 "date_resolutions",
+                {column["name"] for column in inspect(connection).get_columns(table)},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO curriculum_session_snapshots "
+                    "(group_id, semester, start_date, end_date, attempted_at, checked_at, lessons) "
+                    "VALUES ('164377', 5, '2026-09-01', '2027-01-25', :stamp, :stamp, '[]')"
+                ),
+                {"stamp": NOW.isoformat()},
+            )
+            versioning["upgrade"]()
+            self.assertEqual(
+                connection.scalar(
+                    text("SELECT classifier_version FROM curriculum_session_snapshots")
+                ),
+                0,
+            )
+            versioning["downgrade"]()
+            self.assertNotIn(
+                "classifier_version",
                 {column["name"] for column in inspect(connection).get_columns(table)},
             )
             reviews["downgrade"]()

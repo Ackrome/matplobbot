@@ -259,6 +259,16 @@ def _serialize_calendar_sync_state(state: dict) -> dict:
     }
 
 
+async def _lock_calendar_account(db: AsyncSession, account_id: int) -> WebAccount | None:
+    result = await db.execute(
+        select(WebAccount)
+        .where(WebAccount.id == account_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
 async def _save_calendar_sync_state(
     account: WebAccount | None, db: AsyncSession, state: dict
 ) -> WebAccount | None:
@@ -266,13 +276,7 @@ async def _save_calendar_sync_state(
         return None
 
     if isinstance(account, WebAccount):
-        result = await db.execute(
-            select(WebAccount)
-            .where(WebAccount.id == account.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        account = result.scalar_one_or_none() or account
+        account = await _lock_calendar_account(db, account.id) or account
 
     preferences = dict(account.preferences or {})
     preferences[CALENDAR_SYNC_KEY] = _serialize_calendar_sync_state(state)
@@ -667,13 +671,27 @@ def _get_calendar_semester_window() -> tuple[date, date]:
     return date.fromisoformat(semester_start), date.fromisoformat(semester_end)
 
 
-def _update_profile_access(sync_state: dict, profile_id: str) -> dict:
-    next_state = _normalize_calendar_sync_state(
-        {CALENDAR_SYNC_KEY: _serialize_calendar_sync_state(sync_state)}
-    )
-    next_state.setdefault("profile_status", {})
-    next_state["profile_status"][profile_id] = {"last_accessed_at": datetime.now(UTC).isoformat()}
-    return next_state
+async def _record_profile_access(db: AsyncSession, account_id: int, profile_id: str) -> None:
+    """Merge a feed access timestamp into the owner's current preferences under lock."""
+    account = await _lock_calendar_account(db, account_id)
+    if account is None:
+        return
+
+    def copy_dict(value: object) -> dict:
+        return value.copy() if isinstance(value, dict) else {}
+
+    preferences = copy_dict(account.preferences)
+    calendar = copy_dict(preferences.get(CALENDAR_SYNC_KEY))
+    if not calendar.get("enabled", True):
+        return
+    statuses = copy_dict(calendar.get("profile_status"))
+    profile_status = copy_dict(statuses.get(profile_id))
+    profile_status["last_accessed_at"] = datetime.now(UTC).isoformat()
+    statuses[profile_id] = profile_status
+    calendar["profile_status"] = statuses
+    preferences[CALENDAR_SYNC_KEY] = calendar
+    account.preferences = preferences
+    await db.commit()
 
 
 async def _build_calendar_subscription_response(
@@ -1271,8 +1289,7 @@ async def _render_public_calendar_feed(
     )
     response = _calendar_feed_response(request, ical_bytes, _sanitize_filename(profile), download)
     if account and response.status_code == 200:
-        next_state = _update_profile_access(sync_state, profile["id"])
-        await _save_calendar_sync_state(account, db, next_state)
+        await _record_profile_access(db, account.id, profile["id"])
     return response
 
 

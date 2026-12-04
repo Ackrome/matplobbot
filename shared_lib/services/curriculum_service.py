@@ -15,7 +15,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
-from shared_lib.database import get_session
+from shared_lib.database import get_cached_schedule, get_discipline_modules_map, get_session
 from shared_lib.models import CurriculumDocument, CurriculumGroup
 from shared_lib.services.curriculum_documents import (
     MAX_DOCUMENT_BYTES,
@@ -28,6 +28,7 @@ from shared_lib.services.curriculum_processing import (
     parse_document_in_worker,
     validate_scan_layout,
 )
+from shared_lib.services.schedule_service import get_module_name
 
 logger = logging.getLogger(__name__)
 MAX_PDF_BYTES = MAX_DOCUMENT_BYTES
@@ -823,6 +824,42 @@ async def lookup_curriculum_session(group_id: str, reference_date: date, semeste
     """Return reviewed forms for one bound group and calendar term."""
     async with get_session() as db:
         return await read_curriculum_session(db, group_id, reference_date, semester)
+
+
+async def add_session_modules(result: dict) -> None:
+    """Associate reviewed rows with modules from the site's existing schedule sources."""
+    if not result["assessments"]:
+        return
+    configured = await get_discipline_modules_map()
+    by_name = {_name(title): module for title, module in configured.items()}
+    cached = await get_cached_schedule("group", result["group_id"])
+    term = result["term"]
+    observed = defaultdict(set)
+    for lesson in cached if isinstance(cached, list) else ():
+        day, title = lesson.get("date"), lesson.get("discipline")
+        if not isinstance(day, str) or not isinstance(title, str):
+            continue
+        if not term["start_date"] <= day <= term["end_date"] or str(
+            lesson.get("deletion_mark")
+        ).casefold() in {"1", "true"}:
+            continue
+        group = lesson.get("group")
+        module = configured.get(title) or get_module_name(group if isinstance(group, str) else None)
+        if not module:
+            continue
+        observed[(_name(title), None)].add(module)
+        alias = _approved_alias(
+            result["group_id"], title, lesson.get("disciplineinplan"), lesson.get("disciplineOid")
+        )
+        if alias:
+            observed[alias].add(module)
+
+    for row in result["assessments"]:
+        title = _name(row["discipline_name"])
+        modules = observed[(title, None)] | observed[(title, row["source_sha256"])]
+        if not modules and (module := by_name.get(title)):
+            modules.add(module)
+        row["modules"] = sorted(modules)
 
 
 async def read_curriculum_session(db, group_id, reference_date, semester, *, lock=False):

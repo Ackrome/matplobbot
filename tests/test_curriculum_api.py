@@ -32,6 +32,15 @@ class TestCurriculumAPI(unittest.TestCase):
         self.rate_limit = patch.object(api, "enforce_rate_limit", AsyncMock())
         self.rate = self.rate_limit.start()
         self.addCleanup(self.rate_limit.stop)
+        self.module_map = AsyncMock(return_value={})
+        self.module_cache = AsyncMock(return_value=None)
+        for name, mock in (
+            ("get_discipline_modules_map", self.module_map),
+            ("get_cached_schedule", self.module_cache),
+        ):
+            dependency = patch.object(api.service, name, mock)
+            dependency.start()
+            self.addCleanup(dependency.stop)
         self.client = TestClient(self.app)
         self.addCleanup(self.client.close)
         self.metadata = {
@@ -76,6 +85,41 @@ class TestCurriculumAPI(unittest.TestCase):
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.json(), payload)
         query.assert_awaited_once_with()
+
+    def test_session_disciplines_use_timetable_modules_and_manual_mappings(self):
+        names = ("Core mathematics", "Applied ML", "Robotics", "Data science")
+        plan = {
+            "status": "confirmed",
+            "group_id": "123",
+            "term": {"semester": 7, "start_date": "2026-09-01", "end_date": "2027-01-31"},
+            "assessments": [{"discipline_name": name, "source_sha256": "a" * 64} for name in names],
+        }
+        self.module_map.return_value = {"Applied ML": "Module A", "Data science": "Module C"}
+        self.module_cache.return_value = [
+            {"date": "2026-10-12", "discipline": "Applied ML", "group": '123 Модуль "Wrong"'},
+            {"date": "2026-10-12", "discipline": "Robotics", "group": '123 Модуль "Module B"'},
+            {
+                "date": "2027-02-12",
+                "discipline": "Core mathematics",
+                "group": '123 Модуль "Wrong term"',
+            },
+            {
+                "date": "2026-10-12",
+                "discipline": "Core mathematics",
+                "group": '123 Модуль "Deleted"',
+                "deletion_mark": True,
+            },
+        ]
+        with patch.object(api.service, "lookup_curriculum_session", AsyncMock(return_value=plan)):
+            response = self.client.get(
+                "/api/schedule/session", params={"group_id": "123", "semester": 7}
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            {row["discipline_name"]: row["modules"] for row in response.json()["assessments"]},
+            dict(zip(names, ([], ["Module A"], ["Module B"], ["Module C"]), strict=True)),
+        )
+        self.module_cache.assert_awaited_once_with("group", "123")
 
     def test_review_confirms_only_the_exact_group_term_and_candidates(self):
         path = "/api/curricula/session-reviews"

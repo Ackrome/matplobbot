@@ -28,6 +28,7 @@
     let savedView;
     let loaded;
     let pinMessage;
+    let renderedModuleSelection;
 
     function node(tag, text, className) {
         const element = document.createElement(tag);
@@ -88,6 +89,10 @@
     }
 
     const rowKey = row => JSON.stringify([row.source_document_id, row.discipline_code, row.discipline_name]);
+
+    function moduleSelection() {
+        return savedView ? plan.selected_modules ?? null : window.getScheduleSessionModules(entity?.id);
+    }
 
     function retryButton(label, action) {
         const retry = node("button", label, "session-retry");
@@ -160,7 +165,6 @@
 
         const lastChecked = verificationLabel(dates?.dates_checked_at);
         if (checkedLabel) checkedLabel.textContent = lastChecked ? translate("lastChecked", { checked: lastChecked }) : "";
-        if (calendar) calendar.hidden = Boolean(savedView) || !plan.assessments.some(row => ["exam", "pass", "graded_pass"].includes(row.kind));
         const records = new Map();
         for (const row of plan.assessments) {
             const key = rowKey(row);
@@ -175,9 +179,25 @@
         }
         const list = node("ul", null, "session-list");
         const firstDate = key => dated.has(key) ? `${dated.get(key)[0].date}T${dated.get(key)[0].start}` : "9999";
-        const rows = [...records.entries()].sort(([keyA, a], [keyB, b]) =>
+        const selection = moduleSelection();
+        renderedModuleSelection = JSON.stringify(selection);
+        const selected = selection === null ? null : new Set(selection);
+        const rows = [...records].filter(([, forms]) => {
+            if (selected === null) return true;
+            const row = forms[0];
+            const modules = (row.modules?.length ? row.modules : [""]).map(module =>
+                window.normalizeScheduleLesson({ discipline: row.discipline_name, module }).module);
+            return modules.some(module => !module || selected.has(module));
+        }).sort(([keyA, a], [keyB, b]) =>
             firstDate(keyA).localeCompare(firstDate(keyB)) ||
             a[0].discipline_name.localeCompare(b[0].discipline_name, window.mpbI18n.getLanguage()));
+        if (rows.length < records.size) {
+            content.append(node("p", translate(rows.length ? "modulesFiltered" : "modulesEmpty", {
+                visible: rows.length, total: records.size,
+            }), "session-status"));
+        }
+        if (calendar) calendar.hidden = Boolean(savedView) || !rows.some(([, forms]) =>
+            forms.some(row => ["exam", "pass", "graded_pass"].includes(row.kind)));
         for (const [key, forms] of rows) {
             const item = node("li", null, "session-row");
             const current = forms[0];
@@ -229,7 +249,7 @@
             item.append(details, timing);
             list.append(item);
         }
-        content.append(list);
+        if (list.children.length) content.append(list);
         if (loadError) retryButton(translate("retry"), () => load(requestedSemester));
     }
 
@@ -357,7 +377,8 @@
             const available = await offline.available();
             pin.disabled = false;
             if (!dialog.open || pending !== controller) return;
-            pinMessage = !available ? "pinCachePending" : offline.save(plan, dates) ? "pinned" : "pinError";
+            pinMessage = !available ? "pinCachePending"
+                : offline.save({ ...plan, selected_modules: moduleSelection() }, dates) ? "pinned" : "pinError";
         }
         updatePin();
     });
@@ -370,7 +391,10 @@
             window.history.replaceState(window.history.state, "", url);
         }
     });
-    window.addEventListener("mpb-schedule-state-change", updateTrigger);
+    window.addEventListener("mpb-schedule-state-change", () => {
+        updateTrigger();
+        if (dialog.open && plan?.assessments.length && renderedModuleSelection !== JSON.stringify(moduleSelection())) render();
+    });
     window.addEventListener("mpb-language-change", () => { if (dialog.open) render(); });
     window.addEventListener("mpb-locales-ready", () => { if (dialog.open) render(); });
     window.addEventListener("storage", updateTrigger);

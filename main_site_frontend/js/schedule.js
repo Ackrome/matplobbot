@@ -335,6 +335,16 @@ window.getSchedulePageState = function() {
     };
 }
 
+window.getScheduleSessionModules = function(groupId) {
+    const { entity, selectedModules: modules } = schedulePageState;
+    if (entity.type !== 'group' || entity.id !== groupId) return null;
+    if (allAvailableModules.length) {
+        return allAvailableModules.every(module => modules.includes(module)) ? null : modules;
+    }
+    // A Session link can open before the timetable has loaded its module list.
+    return modules.length || parseScheduleStateFromUrl().hasEmptyModules ? modules : null;
+}
+
 function parseScheduleStateFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const entity = normalizeScheduleEntity({
@@ -2557,16 +2567,30 @@ function isExamFocusedKind(kind) {
 
 function getShortKind(kind) {
     if (!kind) return '';
-    if (isPreExamConsultationKind(kind)) return '\u041a\u043e\u043d\u0441. \u043f\u0435\u0440\u0435\u0434 \u044d\u043a\u0437.';
-    if (isExamLikeKind(kind)) {
-        return isPracticeKind(kind)
-            ? '\u0421\u0435\u043c.+\u0437\u0430\u0447.'
-            : '\u042d\u043a\u0437\u0430\u043c\u0435\u043d';
+    const normalized = normalizeLessonKind(kind).replace(/\s*\+\s*/g, '+');
+    if (isConsultationKind(normalized)) {
+        if (hasLessonKeyword(normalized, ['экзам', 'exam'])) {
+            return t('schedule.lesson.kind.preExamConsultation', 'Pre-exam consultation');
+        }
+        return isPreExamConsultationKind(normalized) ? kind : t('schedule.lesson.kind.consultation', 'Consultation');
     }
-    if (isLectureKind(kind)) return '\u041b\u0435\u043a\u0446\u0438\u044f';
-    if (isPracticeKind(kind)) return '\u0421\u0435\u043c\u0438\u043d\u0430\u0440';
-    if (isLabKind(kind)) return '\u041b\u0430\u0431\u043e\u0440\u0430\u0442\u043e\u0440\u043d\u0430\u044f';
-    if (isConsultationKind(kind)) return '\u041a\u043e\u043d\u0441\u0443\u043b\u044c\u0442\u0430\u0446\u0438\u044f';
+    if (['экзамен', 'экзамены', 'exam', 'exams'].includes(normalized)) {
+        return t('schedule.details.curriculum.kind.exam', 'Exam');
+    }
+    if (['зачет с оценкой', 'зачеты с оценкой', 'дифференцированный зачет', 'дифференцированные зачеты',
+        'graded credit', 'graded credits', 'graded pass'].includes(normalized)) {
+        return t('schedule.details.curriculum.kind.graded_pass', 'Graded pass');
+    }
+    if (['зачет', 'зачеты', 'credit', 'credits'].includes(normalized)) {
+        return t('schedule.lesson.kind.credit', 'Credit');
+    }
+    if (['семинар+зачет', 'seminar+credit'].includes(normalized)) {
+        return t('schedule.lesson.kind.seminarCredit', 'Seminar + credit');
+    }
+    if (isExamLikeKind(normalized)) return kind;
+    if (isLectureKind(normalized)) return t('schedule.lesson.kind.lecture', 'Lecture');
+    if (isPracticeKind(normalized)) return t('schedule.lesson.kind.seminar', 'Seminar');
+    if (isLabKind(normalized)) return t('schedule.lesson.kind.lab', 'Lab');
     return kind;
 }
 

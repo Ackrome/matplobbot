@@ -1305,6 +1305,8 @@ What it does:
   app and one primary action. Apple opens WebCal; Google/Outlook copy the private
   HTTPS subscription URL. Feedback confirms only the action the website can
   observe, never successful subscription by an external app.
+- A feed request updates only the selected profile's access timestamp in the
+  latest stored settings. A download already in progress cannot undo a pause.
 - Builds RU/EN profile descriptions from structured fields. Legacy generated
   names containing stale module counts are displayed as the source name; custom
   names are retained. Built-in profiles and Moscow timezone labels are localized.
@@ -2869,10 +2871,20 @@ saved RUZ dates with `include_dates=true`. A bounded scheduler task checks
 published group/semester bindings in the background. A source timeout preserves
 the last successful dates and their check time. The dialog distinguishes partial
 coverage, stale dates, and a fully checked semester with no date for a form.
+Snapshots record the RUZ assessment classifier version. Bumping
+`CLASSIFIER_VERSION` makes older snapshots stale and schedules a bounded
+refresh for current and upcoming semesters. Archived dates remain readable.
 Regular exams match the RUZ labels `Экзамены` and `Экзамен`. The Session matcher
 excludes consultations and repeat assessments from regular exam dates.
 RUZ's `Семинар+зачет` can supply a date for a unique planned credit. The plan
 provides the distinction between a pass and a graded pass.
+The timetable cards display separate labels for exams, passes, graded passes,
+mixed seminar credits, and pre-exam consultations in Russian and English.
+
+Session follows the timetable module selection. It matches reviewed disciplines
+to manual module mappings and to module names in the group's cached lessons
+for the selected semester. Shared disciplines and those with no known module
+stay visible. Offline copies keep the module selection used when saving.
 
 Selecting a published date opens the group's timetable for that day and the
 matching lesson when its ID is available. **Add exams to calendar** opens the

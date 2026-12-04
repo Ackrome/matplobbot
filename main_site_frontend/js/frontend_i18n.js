@@ -1,7 +1,7 @@
 (() => {
     const STORAGE_KEY = "mpb_ui_lang";
     // Keep the dictionary revision in sync with the service-worker precache.
-    const LOCALE_VERSION = "20261122-1";
+    const LOCALE_VERSION = "20261204-1";
     const SUPPORTED_LANGUAGES = new Set(["en", "ru"]);
     const dictionaries = {};
     const translators = new Set();

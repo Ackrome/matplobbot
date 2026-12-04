@@ -26,6 +26,8 @@ LOOKAHEAD = timedelta(days=45)
 MAX_TERM_DAYS = 185
 MAX_REQUESTS = 8
 MAX_DATE_RESOLUTIONS = 1000
+# Bump when schedule_assessment_kind or the stored source projection changes.
+CLASSIFIER_VERSION = 1
 _SOURCE_FIELDS = (
     "date",
     "discipline",
@@ -55,10 +57,18 @@ def _term_key(group_id, term):
     )
 
 
-def _due(attempted, checked, now):
-    return (not checked or now - _utc(checked) >= FRESH_FOR) and (
-        not attempted or now - _utc(attempted) >= RETRY_AFTER
-    )
+def _stale(checked, version, now):
+    return version < CLASSIFIER_VERSION or now - checked >= FRESH_FOR
+
+
+def _due(attempted, checked, version, now):
+    checked, attempted = _utc(checked), _utc(attempted)
+    if checked and not _stale(checked, version, now):
+        return False
+    if not attempted or now - attempted >= RETRY_AFTER:
+        return True
+    # A previous success is not a failed/in-flight attempt under the new classifier.
+    return checked is not None and attempted <= checked < now
 
 
 def _valid_schedule(lessons, start, end):
@@ -86,6 +96,8 @@ async def cached_session_dates(group_id: str, term: dict, assessments: list, *, 
     async with get_session() as db:
         snapshot = await db.get(CurriculumSessionSnapshot, key)
     checked = _utc(snapshot.checked_at) if snapshot else None
+    # The canonical fallback contains the source lessons and is classified on read.
+    version = snapshot.classifier_version if checked else CLASSIFIER_VERSION
     lower, upper = start, end
     lessons = snapshot.lessons if checked else []
     if not checked:
@@ -99,7 +111,7 @@ async def cached_session_dates(group_id: str, term: dict, assessments: list, *, 
                 lessons = payload
     status = "unavailable"
     if checked:
-        status = "stale" if now - checked >= FRESH_FOR else "checked"
+        status = "stale" if _stale(checked, version, now) else "checked"
         if (lower, upper) != (start, end):
             status = "partial"
     first, last = lower.isoformat(), upper.isoformat()
@@ -217,6 +229,7 @@ async def _active_terms(now):
                     CurriculumSessionSnapshot.attempted_at,
                     CurriculumSessionSnapshot.checked_at,
                     CurriculumSessionSnapshot.last_error,
+                    CurriculumSessionSnapshot.classifier_version,
                 ).where(
                     CurriculumSessionSnapshot.start_date <= horizon,
                     CurriculumSessionSnapshot.end_date >= today,
@@ -228,6 +241,7 @@ async def _active_terms(now):
                 item.attempted_at,
                 item.checked_at,
                 item.last_error,
+                item.classifier_version,
             )
             for item in snapshots
         }
@@ -238,7 +252,9 @@ async def _active_terms(now):
             start, end = key[2:]
             if not (start <= horizon and end >= today and 0 <= (end - start).days <= MAX_TERM_DAYS):
                 continue
-            active.append((key, group_name, document_id, term, state.get(key, (None, None, None))))
+            active.append(
+                (key, group_name, document_id, term, state.get(key, (None, None, None, 0)))
+            )
     return active
 
 
@@ -246,7 +262,8 @@ async def admin_session_coverage(*, now=None):
     """Report durable scheduler coverage without fetching RUZ or reading lesson bodies."""
     now = now or datetime.now(UTC)
     groups = {}
-    for key, group_name, document_id, term, (attempted, checked, error) in await _active_terms(now):
+    for key, group_name, document_id, term, state in await _active_terms(now):
+        attempted, checked, error, version = state
         group_id = key[0]
         if group_id not in groups:
             groups[group_id] = {
@@ -261,7 +278,7 @@ async def admin_session_coverage(*, now=None):
         coverage = []
         status = "pending"
         if stamp:
-            status = "stale" if now - stamp >= FRESH_FOR else "checked"
+            status = "stale" if _stale(stamp, version, now) else "checked"
             coverage.append(
                 {
                     "start_date": term["start_date"],
@@ -284,8 +301,8 @@ async def admin_session_coverage(*, now=None):
 
 async def _due_terms(now):
     choices = []
-    for key, _, _, _, (attempted, checked, _) in await _active_terms(now):
-        if _due(attempted, checked, now):
+    for key, _, _, _, (attempted, checked, _, version) in await _active_terms(now):
+        if _due(attempted, checked, version, now):
             choices.append((_utc(attempted) or datetime.min.replace(tzinfo=UTC), key))
     return [key for _, key in sorted(choices)[:MAX_REQUESTS]]
 
@@ -312,7 +329,9 @@ async def _claim(key, attempted):
                     attempted_at=attempted,
                 )
             )
-        elif _due(snapshot.attempted_at, snapshot.checked_at, attempted):
+        elif _due(
+            snapshot.attempted_at, snapshot.checked_at, snapshot.classifier_version, attempted
+        ):
             snapshot.attempted_at = attempted
             snapshot.last_error = None
         else:
@@ -326,6 +345,7 @@ async def _save_success(key, attempted, checked, lessons):
         if not snapshot or _utc(snapshot.attempted_at) != attempted:
             return False
         snapshot.checked_at = checked
+        snapshot.classifier_version = CLASSIFIER_VERSION
         snapshot.last_error = None
         snapshot.lessons = [
             {field: row[field] for field in _SOURCE_FIELDS if field in row}

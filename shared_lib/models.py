@@ -132,6 +132,7 @@ class CurriculumSessionSnapshot(Base):
     attempted_at = Column(DateTime(timezone=True), nullable=False)
     checked_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(String(32), nullable=True)
+    classifier_version = Column(Integer, nullable=False, server_default="0")
     lessons = Column(JSON, nullable=False, default=list)
     date_resolutions = Column(JSON, nullable=False, default=dict, server_default="{}")
 

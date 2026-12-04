@@ -2,8 +2,9 @@ import os
 import sys
 import types
 import unittest
+from copy import deepcopy
 from datetime import UTC, date, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 FASTAPI_AVAILABLE = True
 try:
@@ -342,6 +343,69 @@ class TestCalendarAPI(unittest.TestCase):
                 }
             ],
         )
+
+    def test_feed_started_before_pause_preserves_pause_for_subsequent_requests(self):
+        started = calendar_router.WebAccount(id=1, preferences={})
+        paused_preferences = {"calendar_sync": {"enabled": False, "selected_profile_id": "exams"}}
+        paused = calendar_router.WebAccount(id=1, preferences=deepcopy(paused_preferences))
+        self.fake_db.execute.side_effect = [
+            Mock(scalar_one_or_none=lambda: started),
+            Mock(scalar_one_or_none=lambda: paused),
+            Mock(scalar_one_or_none=lambda: paused),
+        ]
+        with (
+            patch.object(
+                calendar_router, "get_user_id_by_calendar_secret", AsyncMock(return_value=4)
+            ),
+            patch.object(
+                calendar_router, "get_user_subscriptions", AsyncMock(return_value=([], 0))
+            ),
+            patch.object(
+                calendar_router, "get_calendar_aggregated_schedule", AsyncMock(return_value=[])
+            ),
+        ):
+            feed = "/api/cal/example.ics"
+            self.assertEqual(self.client.get(feed).status_code, 200)
+            self.assertEqual(paused.preferences, paused_preferences)
+            self.assertEqual(self.client.get(feed).status_code, 404)
+
+    def test_feed_only_updates_its_timestamp_in_latest_account_preferences(self):
+        started = calendar_router.WebAccount(id=1, preferences={})
+        preferences = {
+            "language": "ru",
+            "calendar_sync": {
+                "selected_profile_id": "exams",
+                "custom_profiles": [],
+                "profile_status": {
+                    "all": {"last_accessed_at": "2025-01-01T00:00:00+00:00", "metadata": "keep"},
+                    "exams": {"last_accessed_at": "2026-03-01T00:00:00+00:00"},
+                },
+            },
+        }
+        latest = calendar_router.WebAccount(id=1, preferences=deepcopy(preferences))
+        self.fake_db.execute.side_effect = [
+            Mock(scalar_one_or_none=lambda: started),
+            Mock(scalar_one_or_none=lambda: latest),
+        ]
+        with (
+            patch.object(
+                calendar_router, "get_user_id_by_calendar_secret", AsyncMock(return_value=4)
+            ),
+            patch.object(
+                calendar_router, "get_user_subscriptions", AsyncMock(return_value=([], 0))
+            ),
+            patch.object(
+                calendar_router, "get_calendar_aggregated_schedule", AsyncMock(return_value=[])
+            ),
+        ):
+            response = self.client.get("/api/cal/example.ics")
+
+        self.assertEqual(response.status_code, 200)
+        timestamp = latest.preferences["calendar_sync"]["profile_status"]["all"]["last_accessed_at"]
+        self.assertGreater(datetime.fromisoformat(timestamp), datetime(2025, 1, 1, tzinfo=UTC))
+        preferences["calendar_sync"]["profile_status"]["all"]["last_accessed_at"] = timestamp
+        self.assertEqual(latest.preferences, preferences)
+        self.fake_db.commit.assert_awaited_once()
 
     def test_public_feed_returns_cache_headers(self):
         active_subscriptions = [

@@ -11,6 +11,39 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which("node"), "node is required for lesson-details tests")
 class LessonDetailsTests(unittest.TestCase):
+    def test_schedule_card_labels_distinguish_ruz_assessments_in_both_languages(self):
+        self.run_model(r"""
+            const source = fs.readFileSync('main_site_frontend/js/schedule.js', 'utf8');
+            const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+            const labels = [
+                ['Экзамены', 'Экзамен', 'Exam'],
+                [' ЗАЧЁТ ', 'Зачёт', 'Credit'],
+                ['Семинар  + зачет', 'Семинар + зачёт', 'Seminar + credit'],
+                ['Зачёт с оценкой', 'Зачёт с оценкой', 'Graded pass'],
+                ['Дифференцированный зачет', 'Зачёт с оценкой', 'Graded pass'],
+                ['Консультации перед экзаменом', 'Конс. перед экз.', 'Pre-exam consultation'],
+                ['Консультации', 'Консультация', 'Consultation'],
+                ['Аттестация', 'Аттестация', 'Аттестация'],
+                ['Консультация перед зачётом', 'Консультация перед зачётом', 'Консультация перед зачётом'],
+            ];
+            Object.assign(sandbox, {getLessonActionId:()=>1, getPreferredDisciplineName:()=>'',
+                getPreferredLecturerName:()=>'', areLessonActionsVisible:()=>false, usesOffSlotTimeLabel:()=>false,
+                escapeHtml:String, escapeJsString:String});
+            vm.runInContext(extract('function normalizeLessonKind(', 'function getLessonActionId(') +
+                extract('function renderCard(', 'function debounce('), sandbox);
+            for (const [language, column] of [['ru', 1], ['en', 2]]) {
+                const locale = JSON.parse(fs.readFileSync('main_site_frontend/locales/' + language + '.json', 'utf8'));
+                sandbox.t = key => locale[key];
+                for (const testCase of labels) {
+                    for (const desktop of [true, false]) {
+                        const card = sandbox.renderCard({kindOfWork:testCase[0]}, desktop);
+                        const label = card.match(/class="[^"]*\blesson-kind\b[^"]*"[^>]*>\s*([^<]+)</)[1].trim();
+                        assert.equal(label, testCase[column], language + ': ' + testCase[0]);
+                    }
+                }
+            }
+        """)
+
     def test_offline_session_keeps_only_the_selected_public_term_and_valid_dates(self):
         self.run_model("""
             const cacheKeys = [];
@@ -26,10 +59,10 @@ class LessonDetailsTests(unittest.TestCase):
             const offline=sandbox.window.MpbSessionOffline;
             const term={semester:6,start_date:'2027-02-02',end_date:'2027-06-28'};
             const row={semester:6,discipline_code:'Б1',discipline_name:'Системный анализ',
-                kind:'exam',page:2,source_document_id:1,source_title:'План',
+                kind:'exam',page:2,source_document_id:1,source_title:'План',modules:['Аналитика'],
                 snapshot_url:'/api/schedule/curriculum/documents/1/'+'a'.repeat(64)+'.pdf',evidence:'private'};
             const plan={status:'confirmed',group_id:'105',group_name:'ПМ24-1',term,
-                terms:[term,{...term,semester:7}],assessments:[row],jwt_token:'private'};
+                terms:[term,{...term,semester:7}],assessments:[row],selected_modules:[],jwt_token:'private'};
             const event={...row,date:'2027-06-11',start:'10:00',lesson_id:'77',room:'303',calendar_url:'private'};
             const dated={dates_status:'checked',events:[event,{...event,date:'2027-09-01'},
                 {...event,discipline_code:'Б2'}]};
@@ -39,6 +72,8 @@ class LessonDetailsTests(unittest.TestCase):
                 assert.equal(offline.save(plan,dated),true);
                 assert.ok(!stored.includes('private'));
                 assert.equal(offline.read().plan.terms.length,1);
+                assert.equal(JSON.stringify(offline.read().plan.selected_modules),'[]');
+                assert.equal(JSON.stringify(offline.read().plan.assessments[0].modules),'["Аналитика"]');
                 assert.equal(offline.read().dates.events.length,1);
                 assert.equal(offline.read().dates.events[0].lesson_id,'77');
                 assert.match(offline.url(offline.read()),/session=6&saved_session=1$/);

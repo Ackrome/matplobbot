@@ -5,6 +5,8 @@ API. Choose a group on `/schedule`, open Assessments and select a semester.
 `fetchSession()` first retrieves reviewed forms, then reads cached RUZ dates.
 `load()` aborts obsolete requests on a semester switch or when the dialog closes.
 `render()` links to hash-addressed PDF pages and groups form types by discipline.
+It follows the timetable module filter and keeps disciplines with no known
+module visible. A saved offline copy includes its original module selection.
 
 The script uses the schedule page state, the shared RU/EN loader and a native
 `dialog`. Dates come from the API's inclusive coverage ranges and include a

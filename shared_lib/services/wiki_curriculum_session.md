@@ -12,7 +12,8 @@ the verified overlap from the canonical timetable. After that, the durable
 term snapshot is authoritative through timetable cache rollover. The next
 successful term check atomically replaces its predecessor, including a
 successful empty check. `checked` means the whole term was checked within six
-hours, `stale` means full coverage with an older timestamp, `partial` means
+hours with current classification rules, `stale` means full coverage with an
+older timestamp or classifier, `partial` means
 only part of the term was checked, and `unavailable` means no verified
 coverage. Only known assessment events with an explicit day and starting time
 appear in `events`. Events can expose an unambiguous RUZ OID as `lesson_id`.
@@ -54,4 +55,11 @@ and term. It does not update the plan, calendar feed or the RUZ timetable.
 RUZ sends regular exams as `Экзамены` and can also send `Экзамен`. Both are
 recognized before snapshot storage and while matching reviewed rows. A snapshot
 written before a new label was recognized needs a successful RUZ refresh
-because the omitted rows are absent from the stored payload.
+because the omitted rows are absent from the stored payload. Bump
+`CLASSIFIER_VERSION` when changing the persisted fields or which source rows
+qualify. Version zero identifies legacy snapshots. The same scheduler refreshes
+eligible older versions in bounded batches even after a recent successful
+check. Only successful replacement updates the version. Failure retains the
+last verified dates, coverage and review selections and uses the ordinary retry
+delay. Historical terms keep their readable, stale evidence outside the
+refresh horizon. The public read path never triggers a RUZ request.
